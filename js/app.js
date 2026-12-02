@@ -7,7 +7,7 @@
   var K_DEMO = 'cp.demo.v1';
   var K_COLA = 'cp.cola.v1';
   var K_RECORDATORIOS = 'cp.recordatorios.v1';
-  var VERSION = '11';
+  var VERSION = '12';
 
   var state = {
     settings: { url: '', clave: '', nombre: '' },
@@ -38,7 +38,8 @@
     areaAviso: '',
     avisosHechos: {},
     usuario: { nombre: 'Roger García', rol: 'admin' },
-    usuarios: []
+    usuarios: [],
+    usuarioEditando: ''
   };
 
   var ultimaRuta = null;
@@ -826,19 +827,43 @@
     }).join('');
   }
 
+  function rolGuardado(rol) {
+    return String(rol || '').trim().toLowerCase() === 'admin' ? 'admin' : 'operador';
+  }
+
+  function etiquetaRol(rol) {
+    return rolGuardado(rol) === 'admin' ? 'Administrador' : 'Operador';
+  }
+
+  function buscarUsuario(nombre) {
+    var buscado = String(nombre || '').trim();
+    var lista = state.usuarios || [];
+    var i;
+    for (i = 0; i < lista.length; i++) {
+      if (String(lista[i].nombre || '').trim() === buscado) return lista[i];
+    }
+    return null;
+  }
+
   function htmlUsuarios() {
-    if (!esAdmin() || state.modo === 'demo') return '';
+    if (!esAdmin()) return '';
+    var editando = buscarUsuario(state.usuarioEditando);
+    var rol = editando ? rolGuardado(editando.rol) : 'operador';
     var filas = (state.usuarios || []).map(function (u) {
       return '<li class="item"><span class="item-main"><strong>' + esc(u.nombre) + '</strong><span class="muted">' +
-        esc(u.rol || 'operador') + '</span></span><button type="button" class="btn ghost" data-action="quitar-usuario" data-nombre="' +
-        esc(u.nombre) + '">Quitar</button></li>';
+        esc(etiquetaRol(u.rol)) + '</span></span><span class="item-side">' +
+        '<button type="button" class="btn ghost" data-action="editar-usuario" data-nombre="' + esc(u.nombre) + '">Editar</button>' +
+        '<button type="button" class="btn ghost" data-action="quitar-usuario" data-nombre="' + esc(u.nombre) + '">Quitar</button></span></li>';
     }).join('');
     return '<h2>Usuarios</h2>' +
       '<p class="ayuda">La clave se guarda cifrada. Aquí no se vuelve a mostrar.</p>' +
+      (state.modo === 'demo' ? '<p class="ayuda">En demostración el usuario queda en esta pantalla y no se escribe en la hoja.</p>' : '') +
       '<form id="form-usuario">' +
-      '<label class="campo">Nombre<input name="nombre" maxlength="120" placeholder="Jorge Daniel Colli Cocom" required></label>' +
-      '<p class="ayuda">Rol: operador</p>' +
-      '<input type="hidden" name="rol" value="operador">' +
+      '<label class="campo">Nombre<input name="nombre" maxlength="120" placeholder="Jorge Daniel Colli Cocom" required value="' + esc(editando ? editando.nombre : '') + '"></label>' +
+      '<label class="campo">Rol<select name="rol">' +
+      '<option value="operador"' + (rol === 'operador' ? ' selected' : '') + '>Operador</option>' +
+      '<option value="admin"' + (rol === 'admin' ? ' selected' : '') + '>Administrador</option>' +
+      '</select></label>' +
       '<div class="campo"><span>Clave</span><div class="clave-fila">' +
       '<input name="clave" type="password" autocomplete="off" minlength="8">' +
       '<button type="button" class="btn ghost" data-action="ver-clave-usuario">Ver</button></div></div>' +
@@ -1225,6 +1250,14 @@
     if (action === 'copiar-numeros') {
       e.preventDefault();
       copiarNumerosAviso();
+      return;
+    }
+    if (action === 'editar-usuario') {
+      e.preventDefault();
+      state.usuarioEditando = btn.getAttribute('data-nombre') || '';
+      render();
+      var nombreUsuario = document.querySelector('#form-usuario [name="nombre"]');
+      if (nombreUsuario) nombreUsuario.focus();
       return;
     }
     if (action === 'quitar-usuario') {
@@ -1854,14 +1887,24 @@
     lsSet(K_RECORDATORIOS, JSON.stringify({ fecha: fecha, ids: ids }));
   }
 
+  function rolDeFormulario(form) {
+    return rolGuardado(val(form, 'rol'));
+  }
+
   function guardarUsuarioDesde(form) {
     if (!esAdmin()) return;
-    if (state.modo !== 'online') { toast('Conecta la hoja para guardar usuarios.'); return; }
-    if (sinRed()) { toast(CP.MENSAJE_SIN_INTERNET); return; }
     var nombre = val(form, 'nombre').trim();
     var clave = val(form, 'clave');
-    api('setUsuario', { nombre: nombre, rol: 'operador', claveUsuario: clave }).then(function (data) {
+    var rol = rolDeFormulario(form);
+    if (state.modo === 'demo') {
+      guardarUsuarioDemo(nombre, rol, clave);
+      return;
+    }
+    if (state.modo !== 'online') { toast('Conecta la hoja para guardar usuarios.'); return; }
+    if (sinRed()) { toast(CP.MENSAJE_SIN_INTERNET); return; }
+    api('setUsuario', { nombre: nombre, rol: rol, claveUsuario: clave }).then(function (data) {
       state.usuarios = (data && data.usuarios) || [];
+      state.usuarioEditando = '';
       form.reset();
       toast('Usuario guardado.');
       render();
@@ -1869,13 +1912,47 @@
   }
 
   function quitarUsuario(nombre) {
-    if (!esAdmin() || state.modo !== 'online') return;
+    if (!esAdmin()) return;
+    if (state.modo === 'demo') {
+      var buscado = String(nombre || '').trim();
+      state.usuarios = (state.usuarios || []).filter(function (item) {
+        return String(item.nombre || '').trim() !== buscado;
+      });
+      if (String(state.usuarioEditando || '').trim() === buscado) state.usuarioEditando = '';
+      toast('Usuario quitado.');
+      render();
+      return;
+    }
+    if (state.modo !== 'online') return;
     if (sinRed()) { toast(CP.MENSAJE_SIN_INTERNET); return; }
     api('quitarUsuario', { nombre: nombre }).then(function (data) {
       state.usuarios = (data && data.usuarios) || [];
+      if (String(state.usuarioEditando || '').trim() === String(nombre || '').trim()) state.usuarioEditando = '';
       toast('Usuario quitado.');
       render();
     }).catch(function (err) { toast(mensaje(err)); });
+  }
+
+  function guardarUsuarioDemo(nombre, rol, clave) {
+    if (!nombre) { toast('Escribe el nombre.'); return; }
+    if (nombre.length > 120) { toast('El nombre es demasiado largo.'); return; }
+    if (String(clave || '').length < 8) { toast('La clave debe tener al menos 8 caracteres.'); return; }
+    var lista = (state.usuarios || []).slice();
+    var nuevo = { nombre: nombre, rol: rol === 'admin' ? 'admin' : 'operador' };
+    var i;
+    var encontrado = false;
+    for (i = 0; i < lista.length; i++) {
+      if (String(lista[i].nombre || '').trim() === nombre) {
+        lista[i] = nuevo;
+        encontrado = true;
+        break;
+      }
+    }
+    if (!encontrado) lista.push(nuevo);
+    state.usuarios = lista;
+    state.usuarioEditando = '';
+    toast('Usuario guardado.');
+    render();
   }
 
   function copiarNumerosAviso() {

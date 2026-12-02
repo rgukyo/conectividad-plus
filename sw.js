@@ -1,5 +1,5 @@
 /* Conectividad Plus. La misma cadena VERSION está en js/app.js. */
-var VERSION = '11';
+var VERSION = '12';
 var CACHE = 'conectividad-plus-' + VERSION;
 var SHELL = [
   './',

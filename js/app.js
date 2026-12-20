@@ -7,7 +7,7 @@
   var K_DEMO = 'cp.demo.v1';
   var K_COLA = 'cp.cola.v1';
   var K_RECORDATORIOS = 'cp.recordatorios.v1';
-  var VERSION = '12';
+  var VERSION = '13';
 
   var state = {
     settings: { url: '', clave: '', nombre: '' },
@@ -39,7 +39,9 @@
     avisosHechos: {},
     usuario: { nombre: 'Roger García', rol: 'admin' },
     usuarios: [],
-    usuarioEditando: ''
+    usuarioEditando: '',
+    textoRouter: '',
+    resultadoRouter: null
   };
 
   var ultimaRuta = null;
@@ -399,6 +401,7 @@
 
   function tabActual() {
     var a = rutaActual().parts[0] || 'inicio';
+    if (a === 'router') return 'vencidos';
     if (a === 'clientes' || a === 'vencidos' || a === 'equipos' || a === 'ajustes' || a === 'cobros' || a === 'avisos') return a;
     return 'inicio';
   }
@@ -511,6 +514,7 @@
     if (a === 'clientes' && parts[1]) return htmlDetalle(buscarCliente(parts[1]));
     if (a === 'clientes') return htmlClientes();
     if (a === 'vencidos') return htmlVencidos();
+    if (a === 'router') return htmlRouter();
     if (a === 'equipos' && parts[1] === 'nuevo') return htmlFormEquipo(null, '');
     if (a === 'equipos' && parts[1]) {
       var equipoLibre = buscarEquipo(parts[1]);
@@ -598,7 +602,65 @@
         '<p class="muted">' + esc(c.area || 'Sin área') + ' · ' + esc(CP.textoDias(estado)) + '</p>' +
         '<a class="btn primary block" href="#/clientes/' + seg(c.id) + '/pago">Registrar pago</a></li>';
     }).join('') + '</ul>' : '<p class="vacio">Nadie está vencido.</p>';
-    return '<h1>Vencidos</h1>' + htmlResumen(false) + cuerpo;
+    return '<h1>Vencidos</h1>' + htmlResumen(false) +
+      '<p><a class="btn ghost block" href="#/router">Cruzar con la lista del router</a></p>' + cuerpo;
+  }
+
+  function htmlEntradasRouter(entradas) {
+    return '<ul class="lista">' + entradas.map(function (entrada) {
+      return '<li class="item"><span class="item-main"><strong>' + esc(entrada.nombre) + '</strong>' +
+        '<span class="muted num">' + esc(entrada.mac) +
+        (entrada.coincidencia === 'mac' ? ' · MAC registrada en la app' : '') +
+        '</span></span></li>';
+    }).join('') + '</ul>';
+  }
+
+  function htmlRouter() {
+    var resultado = state.resultadoRouter;
+    var cuerpo = '';
+    if (resultado) {
+      cuerpo += '<p class="ayuda">Se leyeron ' + resultado.entradas.length +
+        (resultado.entradas.length === 1 ? ' entrada' : ' entradas') + ' del router y hay ' +
+        resultado.vencidos + (resultado.vencidos === 1 ? ' cliente vencido.' : ' clientes vencidos.') + '</p>';
+      if (resultado.sinLeer) {
+        cuerpo += '<p class="aviso warn">' + resultado.sinLeer +
+          (resultado.sinLeer === 1 ? ' renglón no se pudo leer' : ' renglones no se pudieron leer') +
+          ' porque no traen una MAC válida.</p>';
+      }
+      cuerpo += '<h2>Siguen con acceso (' + resultado.conAcceso.length + ')</h2>';
+      cuerpo += resultado.conAcceso.length ? resultado.conAcceso.map(function (grupo) {
+        return '<article class="card"><strong>' + esc(grupo.cliente.nombre) + '</strong>' +
+          '<p class="muted">En el router como:</p>' + htmlEntradasRouter(grupo.entradas) + '</article>';
+      }).join('') : '<p class="vacio">Ningún vencido aparece en la lista del router.</p>';
+      if (resultado.probables.length) {
+        cuerpo += '<h2>Revisar a mano (' + resultado.probables.length + ')</h2>' +
+          '<p class="ayuda">Coincide una sola palabra del nombre. No entran en la lista para desactivar.</p>' +
+          resultado.probables.map(function (grupo) {
+            return '<article class="card"><strong>' + esc(grupo.cliente.nombre) + '</strong>' +
+              '<p class="muted">Parecido en el router:</p>' + htmlEntradasRouter(grupo.entradas) + '</article>';
+          }).join('');
+      }
+      cuerpo += '<h2>Ya no aparecen (' + resultado.sinAcceso.length + ')</h2>';
+      cuerpo += resultado.sinAcceso.length ? '<ul class="lista">' + resultado.sinAcceso.map(function (c) {
+        return '<li class="card"><strong>' + esc(c.nombre) + '</strong></li>';
+      }).join('') + '</ul>' : '<p class="vacio">Todos los vencidos aparecen en el router.</p>';
+      cuerpo += '<h2>Entradas para desactivar (' + resultado.paraDesactivar.length + ')</h2>';
+      cuerpo += resultado.paraDesactivar.length
+        ? htmlEntradasRouter(resultado.paraDesactivar) +
+          '<p><button type="button" class="btn ghost block" data-action="copiar-desactivar">Copiar lista para desactivar</button></p>'
+        : '<p class="vacio">No hay entradas seguras para desactivar.</p>';
+    }
+    return htmlVolver('#/vencidos', 'Vencidos') +
+      '<h1>Cruce con el router</h1>' +
+      '<p class="ayuda">Pega la lista de filtrado MAC del ER605, tal como sale del router. ' +
+      'Se cruza contra los clientes vencidos. La lista pegada no se guarda y nada se cambia en el router.</p>' +
+      '<label class="campo">Lista del router<textarea id="texto-router" rows="10" ' +
+      'placeholder="1&#9;Nombre_Apellido&#9;AA-BB-CC-DD-EE-FF">' + esc(state.textoRouter) + '</textarea></label>' +
+      '<p><button type="button" class="btn primary block" data-action="cruzar-router">Cruzar con vencidos</button></p>' +
+      (state.textoRouter
+        ? '<p><button type="button" class="btn ghost block" data-action="limpiar-router">Limpiar</button></p>'
+        : '') +
+      cuerpo;
   }
 
   function htmlEquipos() {
@@ -1252,6 +1314,26 @@
       copiarNumerosAviso();
       return;
     }
+    if (action === 'cruzar-router') {
+      e.preventDefault();
+      var areaRouter = document.getElementById('texto-router');
+      state.textoRouter = areaRouter ? areaRouter.value : state.textoRouter;
+      state.resultadoRouter = CP.cruzarVencidosRouter(state.data, state.textoRouter, new Date());
+      render();
+      return;
+    }
+    if (action === 'limpiar-router') {
+      e.preventDefault();
+      state.textoRouter = '';
+      state.resultadoRouter = null;
+      render();
+      return;
+    }
+    if (action === 'copiar-desactivar') {
+      e.preventDefault();
+      copiarEntradasRouter();
+      return;
+    }
     if (action === 'editar-usuario') {
       e.preventDefault();
       state.usuarioEditando = btn.getAttribute('data-nombre') || '';
@@ -1307,6 +1389,10 @@
     }
     if (el.id === 'texto-aviso') {
       state.textoAviso = el.value;
+      return;
+    }
+    if (el.id === 'texto-router') {
+      state.textoRouter = el.value;
       return;
     }
     if (el.name === 'mac') {
@@ -1967,14 +2053,29 @@
     copiarConSeleccion(texto);
   }
 
-  function copiarConSeleccion(texto) {
+  function copiarEntradasRouter() {
+    var resultado = state.resultadoRouter;
+    var texto = resultado ? resultado.paraDesactivar.map(function (entrada) {
+      return entrada.nombre;
+    }).join('\n') : '';
+    if (!texto) { toast('No hay entradas para copiar.'); return; }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(texto).then(function () {
+        toast('Lista copiada.');
+      }, function () { copiarConSeleccion(texto, 'Lista copiada.'); });
+      return;
+    }
+    copiarConSeleccion(texto, 'Lista copiada.');
+  }
+
+  function copiarConSeleccion(texto, mensajeOk) {
     var area = document.createElement('textarea');
     area.value = texto;
     document.body.appendChild(area);
     area.select();
     try {
       document.execCommand('copy');
-      toast('Números copiados.');
+      toast(mensajeOk || 'Números copiados.');
     } catch (e) {
       toast('No se pudieron copiar.');
     }

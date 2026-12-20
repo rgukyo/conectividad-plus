@@ -840,6 +840,198 @@
     return { hechos: n, total: total, texto: n + ' de ' + total };
   }
 
+  // Lista de filtrado MAC del router: una entrada por renglón, con el nombre
+  // tal como está en el router y su MAC. Se acepta el pegado con número de
+  // renglón, tabuladores y guiones bajos, y también MAC con dos puntos.
+  function parseListaRouter(texto) {
+    var entradas = [];
+    var vistas = {};
+    var sinLeer = 0;
+    String(texto == null ? '' : texto).split(/\r?\n/).forEach(function (linea) {
+      if (!linea.trim()) return;
+      var match = linea.match(/([0-9A-Fa-f]{2}(?:[-:][0-9A-Fa-f]{2}){5})/);
+      if (!match) {
+        sinLeer += 1;
+        return;
+      }
+      var mac = normalizarMac(match[1]);
+      if (!mac.ok) {
+        sinLeer += 1;
+        return;
+      }
+      var nombre = linea.slice(0, match.index)
+        .replace(/^\s*\d+\s*[.)-]?\s*/, '')
+        .replace(/[\t,;|]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/[-_]+$/g, '')
+        .trim();
+      if (!nombre) nombre = mac.mac;
+      var clave = nombre.toLowerCase() + '|' + mac.mac;
+      if (vistas[clave]) return;
+      vistas[clave] = true;
+      entradas.push({ nombre: nombre, mac: mac.mac });
+    });
+    return { entradas: entradas, sinLeer: sinLeer };
+  }
+
+  var PALABRAS_EQUIPO = {
+    dr: true, dra: true, doctor: true, doctora: true,
+    celular: true, telefono: true, iphone: true, ipad: true,
+    tablet: true, laptop: true, latop: true, pc: true, tv: true,
+    smart: true, pro: true, max: true, mini: true
+  };
+
+  function tokensNombre(nombre) {
+    var texto = String(nombre == null ? '' : nombre).toLowerCase();
+    if (typeof texto.normalize === 'function') {
+      texto = texto.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    }
+    return texto.replace(/[^a-z0-9]+/g, ' ').split(' ').filter(function (token) {
+      return token.length > 1 && !/^\d+$/.test(token) && !PALABRAS_EQUIPO[token];
+    });
+  }
+
+  function distanciaEdicion(a, b) {
+    var i;
+    var j;
+    var previa = [];
+    var actual = [];
+    for (j = 0; j <= b.length; j++) previa[j] = j;
+    for (i = 1; i <= a.length; i++) {
+      actual[0] = i;
+      for (j = 1; j <= b.length; j++) {
+        var costo = a.charAt(i - 1) === b.charAt(j - 1) ? 0 : 1;
+        actual[j] = Math.min(previa[j] + 1, actual[j - 1] + 1, previa[j - 1] + costo);
+      }
+      var tmp = previa;
+      previa = actual;
+      actual = tmp;
+    }
+    return previa[b.length];
+  }
+
+  // 2 = misma palabra, 1.5 = error leve de ortografía, 0 = no coincide.
+  function puntajeToken(a, b) {
+    if (a === b) return 2;
+    if (a.length < 4 || b.length < 4) return 0;
+    var distancia = distanciaEdicion(a, b);
+    if (distancia === 1) return 1.5;
+    if (distancia === 2 && Math.max(a.length, b.length) >= 8) return 1.5;
+    return 0;
+  }
+
+  function puntajeNombre(tokensCliente, tokensRouter) {
+    var usados = {};
+    var total = 0;
+    var coincidencias = 0;
+    tokensCliente.forEach(function (token) {
+      var mejor = 0;
+      var mejorIndice = -1;
+      tokensRouter.forEach(function (otro, indice) {
+        if (usados[indice]) return;
+        var puntaje = puntajeToken(token, otro);
+        if (puntaje > mejor) {
+          mejor = puntaje;
+          mejorIndice = indice;
+        }
+      });
+      if (mejor > 0) {
+        usados[mejorIndice] = true;
+        total += mejor;
+        coincidencias += 1;
+      }
+    });
+    return { puntaje: total, coincidencias: coincidencias };
+  }
+
+  // Cruza los vencidos contra la lista pegada del router. No cambia datos.
+  // Segura: la MAC está en los equipos del cliente, o coinciden al menos
+  // dos palabras del nombre (nombre y apellido, en cualquier orden).
+  // Probable: coincide una sola palabra; se muestra para revisar a mano y
+  // NO entra en la lista para desactivar.
+  function cruzarVencidosRouter(data, texto, now) {
+    var fuente = data || {};
+    var hoy = inicioDeDia(now || new Date());
+    var vencidos = (fuente.clientes || []).filter(function (cliente) {
+      return !esArchivado(cliente) && estadoDeCliente(cliente, hoy).clave === 'vencido';
+    });
+    var parseo = parseListaRouter(texto);
+    var macDeCliente = {};
+    vencidos.forEach(function (cliente) {
+      macDeCliente[String(cliente.id)] = {};
+      equiposDeCliente(fuente.dispositivos, cliente.id).forEach(function (equipo) {
+        var mac = normalizarMac(equipo.mac);
+        if (mac.ok) macDeCliente[String(cliente.id)][mac.mac] = true;
+      });
+    });
+
+    var segurasPorCliente = {};
+    var probablesPorCliente = {};
+    var paraDesactivar = [];
+
+    parseo.entradas.forEach(function (entrada) {
+      var tokensRouter = tokensNombre(entrada.nombre);
+      var candidatos = vencidos.map(function (cliente) {
+        var porMac = !!macDeCliente[String(cliente.id)][entrada.mac];
+        var nombre = puntajeNombre(tokensNombre(cliente.nombre), tokensRouter);
+        return {
+          cliente: cliente,
+          porMac: porMac,
+          puntaje: porMac ? 100 : nombre.puntaje,
+          coincidencias: nombre.coincidencias
+        };
+      }).filter(function (candidato) {
+        return candidato.porMac || candidato.puntaje >= 1.5;
+      }).sort(function (a, b) { return b.puntaje - a.puntaje; });
+      if (!candidatos.length) return;
+
+      var mejor = candidatos[0];
+      var empate = candidatos.length > 1 && candidatos[1].puntaje === mejor.puntaje;
+      var segura = !empate && (mejor.porMac || mejor.coincidencias >= 2);
+      var destino = segura ? segurasPorCliente : probablesPorCliente;
+      var lista = segura ? [mejor] : candidatos.filter(function (candidato) {
+        return candidato.puntaje === mejor.puntaje;
+      });
+      lista.forEach(function (candidato) {
+        var id = String(candidato.cliente.id);
+        if (!destino[id]) destino[id] = [];
+        destino[id].push({
+          nombre: entrada.nombre,
+          mac: entrada.mac,
+          coincidencia: candidato.porMac ? 'mac' : 'nombre'
+        });
+      });
+      if (segura) {
+        paraDesactivar.push({ nombre: entrada.nombre, mac: entrada.mac });
+      }
+    });
+
+    var conAcceso = [];
+    var probables = [];
+    var sinAcceso = [];
+    vencidos.forEach(function (cliente) {
+      var id = String(cliente.id);
+      if (segurasPorCliente[id] && segurasPorCliente[id].length) {
+        conAcceso.push({ cliente: cliente, entradas: segurasPorCliente[id] });
+      } else if (probablesPorCliente[id] && probablesPorCliente[id].length) {
+        probables.push({ cliente: cliente, entradas: probablesPorCliente[id] });
+      } else {
+        sinAcceso.push(cliente);
+      }
+    });
+
+    return {
+      entradas: parseo.entradas,
+      sinLeer: parseo.sinLeer,
+      vencidos: vencidos.length,
+      conAcceso: conAcceso,
+      probables: probables,
+      sinAcceso: sinAcceso,
+      paraDesactivar: paraDesactivar
+    };
+  }
+
   return {
     PRECIO_EQUIPO: PRECIO_EQUIPO,
     DESCUENTO_PAR: DESCUENTO_PAR,
@@ -880,6 +1072,8 @@
     mensajeAviso: mensajeAviso,
     numerosDifusion: numerosDifusion,
     conteoAvisos: conteoAvisos,
+    parseListaRouter: parseListaRouter,
+    cruzarVencidosRouter: cruzarVencidosRouter,
     equiposDeCliente: equiposDeCliente,
     mensualidadCliente: mensualidadCliente,
     cargoReactivacion: cargoReactivacion,

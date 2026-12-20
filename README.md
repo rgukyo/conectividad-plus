@@ -87,6 +87,12 @@ Si la hoja no devuelve la marca, la app no dice que se archivó.
 
 `CLAVE` sigue siendo la de Roger (admin, «Roger García»). Otros usuarios viven en la propiedad `USUARIOS`, solo con el hash de su clave. Roger los crea en Ajustes → Usuarios. Un operador puede cobrar y editar, y no puede archivar, reactivar, borrar equipos ni ver el total cobrado.
 
+## Cruce con el router
+
+En **Vencidos → Cruzar con la lista del router** se pega la lista de filtrado MAC del ER605, tal como sale del router. La app la cruza contra los clientes vencidos y muestra quiénes siguen con acceso (con el nombre exacto en el router), quiénes ya no aparecen y la lista exacta de entradas para desactivar. Un cliente puede tener dos aparatos y salen las dos entradas.
+
+El cruce tolera nombres escritos distinto: orden cambiado, acentos, guiones bajos y errores leves de ortografía. Si la MAC está registrada en los equipos del cliente, esa coincidencia manda. Si solo coincide una palabra del nombre, queda en «Revisar a mano» y no entra en la lista para desactivar. La lista pegada no se guarda y la app no cambia nada en el router.
+
 ## Importar lo que ya tienen anotado
 
 Está en `tools/import_template.md`. Se pega en la hoja. No guardes ese pegado en git.
